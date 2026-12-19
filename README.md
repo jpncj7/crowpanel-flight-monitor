@@ -54,6 +54,7 @@ cp firmware/flight_monitor.c firmware/flight_monitor.h firmware/epd_ssd1680.c \
    ~/muse-gadget-sdk/esp32/main/
 cp firmware/happy_anim.c firmware/happy_anim.h ~/muse-gadget-sdk/esp32/avatar/
 python3 firmware/patch-home-serial.py   # adds >home=lat,lon serial command (idempotent)
+python3 firmware/patch-gadget-config.py # lets Muse set home via draw_url ?home=lat,lon
 
 cd ~/muse-gadget-sdk/esp32
 tools/board.sh crowpanel-epaper-213 build
@@ -74,6 +75,11 @@ SDK tree notes, if building from a fresh clone:
   Account → SDK tokens). Stored in NVS; device restarts.
 - `>home=lat,lon` — set home coordinates for the search box (placeholder 0,0 — set yours). Stored in NVS, survives reflash/pairing reset.
 - Hold the button 5 s to reset setup (unpair + forget Wi-Fi) for a new owner.
+- **Via Muse (no serial):** ask your Muse to push any image with
+  `?home=lat,lon` appended to the image URL (`display.draw_url`) — the board
+  queues the coordinates, the flight task saves them to NVS, and it re-polls
+  immediately. Wi-Fi changes go through the Muse app pairing/setup flow
+  (hold button 5 s to re-provision).
 
 Pairing: Muse app → Settings → Devices → Developer mode → Add Device, press the
 button, join Wi-Fi. The flight monitor only needs Wi-Fi; pairing is for the
@@ -94,6 +100,7 @@ Muse gadget side.
 - `firmware/epd_ssd1680.c` — panel driver (pins, GPIO7 power, partial refresh, Bernie boot)
 - `firmware/happy_anim.c/.h` — Bernie bitmap (56×59 1-bit; palette 0 = white, 1 = black)
 - `firmware/patch-home-serial.py` — adds `>home=` to the SDK serial console
+- `firmware/patch-gadget-config.py` — adds `?home=lat,lon` handling to `display.draw_url`
 - `flight-monitor-guide.pdf` — setup guide: token steps, pairing, screen legend,
   buttons, 3D-printable cases, troubleshooting
 - `make_pdf.py`, `make_legend.py`, `screen-legend.png` — PDF sources

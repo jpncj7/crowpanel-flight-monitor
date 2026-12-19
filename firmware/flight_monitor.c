@@ -34,11 +34,45 @@ static const char *TAG = "flight";
 static double s_home_lat = HOME_LAT_DEFAULT, s_home_lon = HOME_LON_DEFAULT;
 #define HOME_LAT s_home_lat
 #define HOME_LON s_home_lon
-/* Serial: >home=lat,lon  (stored in NVS, survives reflash) */
+/* Home updates can arrive on the serial console or the gadget session
+ * task. The session task runs on a PSRAM stack, where mapping flash (an
+ * NVS write) is unsafe, so callers only queue the coordinates here; the
+ * flight task applies them and writes NVS on its own internal-RAM stack. */
+static portMUX_TYPE s_home_mux = portMUX_INITIALIZER_UNLOCKED;
+static double s_pending_lat, s_pending_lon;
+static bool s_home_pending;
+static unsigned s_home_gen;
+static volatile unsigned s_refresh_gen;
+
+void flight_monitor_refresh_now(void) {
+    __atomic_add_fetch(&s_refresh_gen, 1, __ATOMIC_SEQ_CST);
+}
+
+/* Serial: >home=lat,lon / draw_url ?home=lat,lon (queued; flight task
+ * stores to NVS, survives reflash) */
 bool flight_monitor_set_home(const char *arg) {
     double la, lo;
-    if (sscanf(arg, "%lf,%lf", &la, &lo) != 2) return false;
+    if (!arg || sscanf(arg, "%lf,%lf", &la, &lo) != 2) return false;
     if (la < -90 || la > 90 || lo < -180 || lo > 180) return false;
+    portENTER_CRITICAL(&s_home_mux);
+    s_pending_lat = la; s_pending_lon = lo;
+    s_home_pending = true;
+    s_home_gen++;
+    portEXIT_CRITICAL(&s_home_mux);
+    flight_monitor_refresh_now();
+    printf("@home queued %.4f,%.4f\n", la, lo);
+    fflush(stdout);
+    return true;
+}
+
+/* Flight task only: apply queued coordinates and persist them. */
+static void apply_pending_home(void) {
+    double la, lo;
+    unsigned gen;
+    portENTER_CRITICAL(&s_home_mux);
+    if (!s_home_pending) { portEXIT_CRITICAL(&s_home_mux); return; }
+    la = s_pending_lat; lo = s_pending_lon; gen = s_home_gen;
+    portEXIT_CRITICAL(&s_home_mux);
     s_home_lat = la; s_home_lon = lo;
     nvs_handle_t h;
     if (nvs_open("flight", NVS_READWRITE, &h) == ESP_OK) {
@@ -46,9 +80,10 @@ bool flight_monitor_set_home(const char *arg) {
         nvs_set_i32(h, "lon_e6", (int32_t)(lo * 1e6));
         nvs_commit(h); nvs_close(h);
     }
-    printf("@home ok %.4f,%.4f\n", la, lo);
-    fflush(stdout);
-    return true;
+    portENTER_CRITICAL(&s_home_mux);
+    if (gen == s_home_gen) s_home_pending = false;
+    portEXIT_CRITICAL(&s_home_mux);
+    ESP_LOGI(TAG, "home set %.4f,%.4f", la, lo);
 }
 static void load_home(void) {
     nvs_handle_t h;
@@ -72,10 +107,6 @@ static char s_opensky_token[1024];
 #define LH 122
 #define PW 128 /* portrait canvas (122 visible) */
 #define PH 250
-
-static volatile bool s_refresh_now;
-
-void flight_monitor_refresh_now(void) { s_refresh_now = true; }
 
 static char *http_get(const char *url, int *out_len) {
     esp_http_client_config_t cfg = {.url = url, .timeout_ms = 15000,
@@ -415,6 +446,10 @@ static void flight_task(void *arg) {
     /* Let the Bernie status screen show at boot before first flight card. */
     vTaskDelay(pdMS_TO_TICKS(BOOT_BERNIE_SECONDS * 1000));
     for (;;) {
+        /* Generation counter, not a flag: a refresh requested mid-poll
+         * must not be cleared by the wait below. */
+        unsigned gen_at_poll = __atomic_load_n(&s_refresh_gen, __ATOMIC_SEQ_CST);
+        apply_pending_home();
         if (wifi_up()) {
             static bool sntp_started;
             if (!sntp_started) {
@@ -432,8 +467,8 @@ static void flight_task(void *arg) {
         } else {
             ESP_LOGI(TAG, "waiting for Wi-Fi provisioning");
         }
-        s_refresh_now = false;
-        for (int i = 0; i < POLL_SECONDS && !s_refresh_now; i++)
+        for (int i = 0; i < POLL_SECONDS &&
+             __atomic_load_n(&s_refresh_gen, __ATOMIC_SEQ_CST) == gen_at_poll; i++)
             vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
