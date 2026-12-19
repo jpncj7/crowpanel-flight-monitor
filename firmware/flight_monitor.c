@@ -34,6 +34,25 @@ static const char *TAG = "flight";
 static double s_home_lat = HOME_LAT_DEFAULT, s_home_lon = HOME_LON_DEFAULT;
 #define HOME_LAT s_home_lat
 #define HOME_LON s_home_lon
+
+/* Card clock follows the configured home coordinates (approximate US
+ * zones by standard-meridian midpoints), so the board shows local time
+ * wherever home is set -- not just Pacific. Arizona (no DST) and zone
+ * boundary towns may be off; outside the US bands, fall back to UTC. */
+static void apply_tz_for_latlon(double lat, double lon) {
+    const char *tz;
+    if (lat < 24.0 && lon >= -172.5 && lon < -154.0) tz = "HST10";
+    else if (lat > 54.0 && lon >= -172.5 && lon < -130.0) tz = "AKST9AKDT,M3.2.0,M11.1.0";
+    else if (lon >= -82.5 && lon < -52.0)  tz = "EST5EDT,M3.2.0,M11.1.0";
+    else if (lon >= -97.5 && lon < -82.5)  tz = "CST6CDT,M3.2.0,M11.1.0";
+    else if (lon >= -112.5 && lon < -97.5) tz = "MST7MDT,M3.2.0,M11.1.0";
+    else if (lon >= -127.5 && lon < -112.5) tz = "PST8PDT,M3.2.0,M11.1.0";
+    else if (lon >= -172.5 && lon < -142.5) tz = "AKST9AKDT,M3.2.0,M11.1.0";
+    else                                   tz = "UTC0";
+    setenv("TZ", tz, 1);
+    tzset();
+    ESP_LOGI(TAG, "clock timezone %s (home lon %.2f)", tz, lon);
+}
 /* Home updates can arrive on the serial console or the gadget session
  * task. The session task runs on a PSRAM stack, where mapping flash (an
  * NVS write) is unsafe, so callers only queue the coordinates here; the
@@ -74,6 +93,7 @@ static void apply_pending_home(void) {
     la = s_pending_lat; lo = s_pending_lon; gen = s_home_gen;
     portEXIT_CRITICAL(&s_home_mux);
     s_home_lat = la; s_home_lon = lo;
+    apply_tz_for_latlon(la, lo);
     nvs_handle_t h;
     if (nvs_open("flight", NVS_READWRITE, &h) == ESP_OK) {
         nvs_set_i32(h, "lat_e6", (int32_t)(la * 1e6));
@@ -441,8 +461,7 @@ static bool wifi_up(void) {
 
 static void flight_task(void *arg) {
     load_home();
-    setenv("TZ", "PST8PDT,M3.2.0,M11.1.0", 1);
-    tzset();
+    apply_tz_for_latlon(s_home_lat, s_home_lon);
     /* Let the Bernie status screen show at boot before first flight card. */
     vTaskDelay(pdMS_TO_TICKS(BOOT_BERNIE_SECONDS * 1000));
     for (;;) {

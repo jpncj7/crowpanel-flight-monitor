@@ -91,8 +91,9 @@ Muse gadget side.
   polling needs a free OpenSky account (OAuth client-credentials support is in
   the code; `OPENSKY_CLIENT_ID/SECRET` defines are empty).
 - **adsbdb** for route/airline, best-effort.
-- Clock from SNTP (`pool.ntp.org`), timezone America/Los_Angeles. First card
-  after boot may show `--:--`.
+- Clock from SNTP (`pool.ntp.org`); timezone follows the configured home
+  longitude (approximate US zones with DST, UTC fallback outside them).
+  First card after boot may show `--:--`.
 
 ## Files
 
